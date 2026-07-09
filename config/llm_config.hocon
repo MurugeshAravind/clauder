@@ -1,0 +1,18 @@
+{
+    "llm_config" {
+        "fallbacks": [
+            {
+                "class": "openai",
+                "model_name": "gpt-5.2",
+            },
+            {
+                "class": "anthropic",
+                "model_name": "claude-sonnet-5",
+            },
+            {
+                "class": "gemini",
+                "model_name": "gemini-3-flash",
+            }
+        ]
+    }
+}

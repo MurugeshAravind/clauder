@@ -1,0 +1,2 @@
+neuro-san-studio==0.3.7
+pyhocon==0.3.61
