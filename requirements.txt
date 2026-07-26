@@ -1,2 +1,7 @@
-neuro-san-studio==0.3.7
-pyhocon==0.3.61
+
+langgraph>=0.2.0
+fastapi>=0.115.0
+uvicorn[standard]>=0.30.0
+pydantic>=2.8.0
+langchain-google-genai>=2.0.0
+python-dotenv>=1.0.0

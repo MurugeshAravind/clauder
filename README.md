@@ -2,7 +2,7 @@
 
 Clauder helps developers discover nearby teammates with overlapping skills, without exposing private profile details or precise location data.
 
-Built with Neuro SAN Studio, Clauder coordinates specialized agents for proximity filtering, profile scoping, and compatibility recommendation. Raw profile text and exact location records stay outside the model-visible response path; the assistant only works with derived skill tags, coarse proximity buckets, and deterministic compatibility scores.
+Built with LangGraph and Gemini, Clauder orchestrates a three-node graph for proximity filtering, profile scoping, and compatibility recommendation. Raw profile text and exact location records stay in `private_state` and never reach the API response; the assistant only works with derived skill tags, coarse proximity buckets, and deterministic compatibility scores.
 
 ## Why It Exists
 
@@ -13,18 +13,20 @@ Clauder explores a safer collaboration-discovery pattern: use proximity first, r
 ## What Makes It Different
 
 - Proximity is resolved before profile reading, so developers outside the nearby candidate set are never loaded for matching.
-- Raw profile text and exact location records are kept out of the model-visible response path.
-- Coded tools perform deterministic profile scoping, proximity filtering, and compatibility scoring.
-- The final response is strict JSON, making the recommendation easier to test, inspect, and integrate.
+- Raw profile text and exact location records are kept in `private_state` — never returned in the API response.
+- Deterministic service functions handle proximity filtering, tag extraction, and compatibility scoring.
+- Gemini generates human-readable rationales and collaboration suggestions (falls back to template text if unavailable).
+- The final response is strict JSON, making the recommendation easy to test, inspect, and integrate.
 
 ## Demo Flow
 
-1. The user asks for a collaborator by developer ID, for example `dev001`.
+1. Send a POST to `/recommendations` with a developer ID, for example `{"requester_id":"dev001"}`.
 2. Clauder finds nearby developers using coarse proximity buckets only.
 3. Clauder reads profile context only for the requester and nearby candidates.
 4. Raw profile text is converted into derived skill and interest tags.
-5. Nearby candidates are scored and ranked with a deterministic compatibility tool.
-6. The assistant returns a privacy-preserving JSON recommendation.
+5. Nearby candidates are scored and ranked with deterministic Jaccard similarity.
+6. Gemini generates grounded rationales and collaboration suggestions.
+7. The API returns a privacy-preserving JSON recommendation.
 
 Example output shape:
 
@@ -51,26 +53,20 @@ Example output shape:
 ## What Is Included
 
 ```text
-registries/
-  manifest.hocon
-  clauder.hocon
-config/
-  llm_config.hocon
-coded_tools/
-  clauder/
-    profile_reader_tool.py
-    proximity_tool.py
-    compatibility_scoring_tool.py
+clauder_product/
+  api.py              FastAPI entry point
+  graph.py            LangGraph state graph (3 nodes)
+  services.py         Deterministic business logic
+  llm.py              Gemini chat model setup
 mock_data/
-  locations.json
-  profiles/
-docs/
-  output_schema.md
+  locations.json      Mock developer locations
+  profiles/           Mock profile markdown files (4 developers)
 tests/
-  coded_tools/clauder/test_clauder_contracts.py
-architecture.md
-summary.md
-requirements.txt
+  clauder_product/
+    test_services.py  Contract tests
+architecture.md       Architecture documentation
+summary.md            Project summary
+requirements.txt      Python dependencies
 ```
 
 ## Setup
@@ -97,101 +93,72 @@ python -m pip install --upgrade pip
 python -m pip install -r requirements.txt
 ```
 
-`neuro-san` and `nsflow` are installed through `neuro-san-studio` so their versions stay compatible with the Studio release being installed.
-
-The project installs cleanly from PyPI using:
+The project depends on:
 
 ```text
-neuro-san-studio==0.3.7
-pyhocon==0.3.61
+langgraph>=0.2.0
+fastapi>=0.115.0
+uvicorn[standard]>=0.30.0
+pydantic>=2.8.0
+langchain-google-genai>=2.0.0
 ```
 
-Configure at least one supported LLM provider key before running the app. You can use either a local `.env` file or shell environment variables.
+Set your Gemini API key. The system works without it (falls back to template text), but rationales will be richer with Gemini.
 
 `.env` example:
 
 ```env
-ANTHROPIC_API_KEY=your-key
+GOOGLE_API_KEY=your-gemini-api-key
 ```
 
-If your local runner does not pick up `.env`, set the same key in your shell before running `ns run`.
-
-Shell environment examples:
+Shell environment:
 
 Windows PowerShell:
 
 ```powershell
-$env:OPENAI_API_KEY = "your-key"
-# or
-$env:ANTHROPIC_API_KEY = "your-key"
-# or
-$env:GOOGLE_API_KEY = "your-key"
+$env:GOOGLE_API_KEY = "your-gemini-api-key"
 ```
 
 macOS / Linux:
 
 ```bash
-export OPENAI_API_KEY="your-key"
-# or
-export ANTHROPIC_API_KEY="your-key"
-# or
-export GOOGLE_API_KEY="your-key"
+export GOOGLE_API_KEY="your-gemini-api-key"
 ```
 
 ## Run
 
-Run from the project root:
-
-Windows PowerShell:
-
-```powershell
-$env:PYTHONPATH = (Get-Location).Path
-$env:AGENT_TOOL_PATH = "coded_tools"
-$env:AGENT_MANIFEST_FILE = "registries/manifest.hocon"
-
-ns run
-```
-
-macOS / Linux:
+Start the API server from the project root:
 
 ```bash
-export PYTHONPATH="$PWD"
-export AGENT_TOOL_PATH="coded_tools"
-export AGENT_MANIFEST_FILE="registries/manifest.hocon"
-
-ns run
+uvicorn clauder_product.api:app --reload
 ```
 
-This uses the default Neuro SAN server port `8080` and NSFlow port `4173`.
+Then post to `http://127.0.0.1:8000/recommendations`:
 
-Open:
-
-```text
-http://127.0.0.1:4173
+```bash
+curl -X POST http://127.0.0.1:8000/recommendations \
+  -H "Content-Type: application/json" \
+  -d '{"requester_id":"dev001"}'
 ```
 
-Select the `clauder` network and try:
+Health check:
 
-```text
-I'm dev001, who should I collaborate with nearby?
+```bash
+curl http://127.0.0.1:8000/health
 ```
 
 ## Demo Queries
 
 ```text
-I'm dev001, who should I collaborate with nearby?
+POST /recommendations {"requester_id":"dev001"}
 ```
 
 ```text
-Find a local collaborator for dev002 and explain the match as JSON.
+POST /recommendations {"requester_id":"dev002"}
 ```
 
 ```text
-I'm dev004, show me the best nearby developer match without exposing private profile text.
-```
-
-```text
-For dev001, rank all nearby collaborators and include compatibility scores.
+POST /recommendations {"requester_id":"dev004"}
 ```
 
 ## Expected Demo Behavior
@@ -207,7 +174,7 @@ For dev001, rank all nearby collaborators and include compatibility scores.
 Quick regression check:
 
 ```bash
-python -m unittest tests.coded_tools.clauder.test_clauder_contracts
+python -m unittest tests.clauder_product.test_services
 ```
 
-The tests verify privacy boundaries, coded tool contracts, HOCON class paths, sample query metadata, scoring, and mock data consistency.
+The tests verify privacy boundaries, deterministic scoring, mock data consistency, and that raw data never leaks into the recommendation output.

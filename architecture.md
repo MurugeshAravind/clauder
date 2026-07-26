@@ -2,90 +2,65 @@
 
 ## Goal
 
-Clauder recommends nearby developer collaborators without exposing raw profile text or raw location data to the language model. The project is a hackathon proof of concept that demonstrates how Neuro SAN can coordinate multiple specialized agents and deterministic coded tools.
+Clauder recommends nearby developer collaborators without exposing raw profile text or raw location data to the language model. The implementation uses LangGraph for orchestration, FastAPI for the HTTP API, and Gemini (via langchain-google-genai) as the LLM provider.
 
 ## User Flow
 
-1. A user enters a prompt such as: `I'm dev001, who should I collaborate with nearby?`
-2. The frontman agent extracts the requester ID.
-3. The frontman calls the proximity routing agent first.
-4. The proximity routing agent calls a coded tool that returns only nearby developer IDs and coarse proximity buckets.
-5. The frontman calls the profile scoping agent only for the requester and the nearby candidates.
-6. The profile scoping agent calls a coded tool that reads mock `global.md` profiles and returns only derived tags.
-7. The frontman calls the compatibility recommendation agent.
-8. The compatibility agent calls a deterministic scoring tool and returns strict JSON with ranked matches.
+1. A user sends a POST request to `/recommendations` with `{"requester_id":"dev001"}`.
+2. The API calls the LangGraph state graph.
+3. The proximity node finds nearby developers using mock location data — only coarse proximity buckets (`same_floor` / `same_building`) leave the node.
+4. The profile scope node reads mock profile files only for the requester and nearby candidates, returning only extracted skill/interest tags.
+5. The recommendation node scores candidates deterministically (Jaccard similarity), then calls Gemini to generate human-readable rationales and collaboration suggestions.
+6. The API returns strict JSON with ranked matches — no raw profile text or coordinates.
 
-## Agent Network
+## Graph Structure
 
 ```text
-clauder_frontman
+StateGraph(ClauderState)
   |
-  +-- proximity_routing_agent
-  |     |
-  |     +-- ProximityTool
+  +-- proximity_node
+  |     calls find_nearby_developers() from services.py
+  |     raw locations → private_state, safe buckets → state
   |
-  +-- profile_scoping_agent
-  |     |
-  |     +-- ProfileReaderTool
+  +-- profile_scope_node
+  |     calls read_profile_tags() for requester + each nearby dev
+  |     raw markdown → private_state, tags → state
   |
-  +-- compatibility_recommendation_agent
-        |
-        +-- CompatibilityScoringTool
+  +-- recommendation_node
+        calls rank_candidates() for deterministic Jaccard scoring
+        calls Gemini to generate rationales + collaboration suggestions
+        falls back to template text if Gemini is unavailable
 ```
 
-## Neuro SAN Features Used
+## Service Layer
 
-- Declarative HOCON agent network in `registries/clauder.hocon`.
-- AAOSA-style frontman and down-chain agents.
-- CodedTools for deterministic operations that should not be left to an LLM.
-- `sly_data` for carrying raw profile and location records outside the visible model response path.
-- NSFlow metadata and sample queries for a one-click demo experience.
-- Strict final JSON contract for reliable downstream rendering or validation.
+`clauder_product/services.py` contains all deterministic, framework-neutral business logic:
+
+| Function | Role |
+|---|---|
+| `find_nearby_developers()` | Load locations, filter by building/floor, return proximity buckets |
+| `read_profile_tags()` | Read mock profiles, extract tags via keyword taxonomy, keep raw text in private_state |
+| `score_compatibility()` | Jaccard similarity over tag sets — returns score (0–100) and shared interests |
+| `rank_candidates()` | Score all candidates, sort by compatibility then proximity |
+| `build_recommendation()` | Fallback: build final JSON with template rationales (no LLM needed) |
 
 ## Privacy-Preserving Design
 
-Clauder is built around data minimization:
-
-- Proximity is resolved before profile reading.
-- Developers outside the nearby candidate set are not loaded for matching.
-- Raw profile markdown is written into `sly_data` by `ProfileReaderTool`.
-- Raw location records are written into `sly_data` by `ProximityTool`.
-- Tool outputs contain only derived fields: developer IDs, skill tags, proximity buckets, compatibility scores, and shared interests.
+- Proximity is resolved first — only nearby developers proceed to profile reading.
+- Raw profile markdown is written into `private_state` by `read_profile_tags()`.
+- Raw location records are written into `private_state` by `find_nearby_developers()`.
+- The graph's `recommendation_node` reads from `private_state` but returns only the `recommendation` key — raw data never reaches the API response.
 - The final JSON includes `reveal_on_consent` as a consent-gated placeholder instead of exposing contact handles or exact location details.
 
-## Coded Tools
+## LLM Integration
 
-### ProximityTool
+The recommendation node calls Gemini to generate per-candidate rationales and collaboration suggestions. The LLM receives only scored/ranked candidate data (developer IDs, proximity buckets, compatibility scores, shared interests) — never raw profile text or coordinates.
 
-Reads `mock_data/locations.json`, stores raw location data in `sly_data`, and returns only:
-
-```json
-{
-  "requester_id": "dev001",
-  "nearby_developers": [
-    { "developer_id": "dev002", "proximity": "same_floor" }
-  ]
-}
-```
-
-### ProfileReaderTool
-
-Reads mock `global.md` profile files, stores raw markdown in `sly_data`, and returns only extracted tags.
-
-### CompatibilityScoringTool
-
-Computes deterministic Jaccard overlap and returns:
-
-```json
-{
-  "compatibility_score": 25,
-  "shared_interests": ["graphql", "typescript"]
-}
-```
+If Gemini is unavailable (no `GOOGLE_API_KEY` set, network error, etc.), the node falls back to deterministic template text. This means the system is fully functional for demo/testing without any LLM.
 
 ## Output Contract
 
-The recommendation agent returns only JSON:
+The API returns only JSON:
 
 ```json
 {
@@ -109,9 +84,9 @@ The recommendation agent returns only JSON:
 
 ## Production Extensions
 
-The PoC uses mock data for demo safety. In production, the same architecture can be extended by replacing:
+The PoC uses mock data for demo safety. In production:
 
-- `locations.json` with badge, Wi-Fi access point, calendar-room, or office presence signals.
-- Keyword tag extraction with embeddings or an internal skill graph.
-- Mock profile files with user-owned profile context stores.
-- Consent-gated placeholders with a real approval flow before contact/location disclosure.
+- Replace `locations.json` with badge, Wi-Fi access point, calendar-room, or office presence signals.
+- Replace keyword tag extraction with embeddings or an internal skill graph.
+- Replace mock profile files with user-owned profile context stores.
+- Replace consent-gated placeholders with a real approval flow before contact/location disclosure.
